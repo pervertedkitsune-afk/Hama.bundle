@@ -14,6 +14,7 @@ plex_framework.install(CODE)
 from lxml import etree
 import AniDB
 import AnimeLists
+import MyAnimeList
 import TheTVDBv2
 import TheTVDBv4
 hama = plex_framework.load('hama', '__init__.py')
@@ -73,6 +74,48 @@ class TestSearch(unittest.TestCase):
   def test_season_1_folder_gets_no_tvdb_results(self):
     ''' AniDB.Search() already searched the same titles for it, with AniDB numbering '''
     self.assertEqual(search('Sousou no Frieren', [1], TheTVDBv2), [])
+
+  def test_forced_mal_id_in_folder_name(self):
+    top = search('Katainaka no Ossan [mal-61897]', [1])[0]
+    self.assertEqual((top.id, top.score), ('mal-61897', 100))
+
+  def test_mal_format_search_title_samples(self):
+    cases = [
+      ('Katainaka no Ossan, Kensei ni Naru (From Old Country Bumpkin to Master Swordsman) (Season 02)', 'Katainaka no Ossan, Kensei ni Naru', 2, None),
+      ('Yofukashi no Uta S01 1080p WEBRip 10 bits DD+ x265-EMBER', 'Yofukashi no Uta', 1, None),
+      ('Your Forma [BD][1080p][HEVC 10bit x265][Dual Audio][Tenrai-Sensei]', 'Your Forma', None, None),
+      ('Tsubasa RESERVoir CHRoNiCLE (2005) [BD 1080p HEVC OPUS|AAC] [Dual-Audio] [V2]', 'Tsubasa RESERVoir CHRoNiCLE', None, '2005'),
+      (u'コードギアス 反逆のルルーシュ R2', u'コードギアス 反逆のルルーシュ R2', None, None),
+      ('Senkou no Hathaway 2', 'Senkou no Hathaway 2', None, None),
+    ]
+    for raw, expected_primary, expected_season, expected_year in cases:
+      primary, alts, season, year = MyAnimeList.FormatSearchTitle(raw)
+      self.assertEqual(primary, expected_primary, raw)
+      self.assertEqual(season, expected_season, raw)
+      self.assertEqual(year, expected_year, raw)
+      self.assertTrue(len(primary) <= 64, raw)
+
+  def test_mal_preferred_title_language(self):
+    node = {'title': 'Yofukashi no Uta', 'alternative_titles': {'en': 'Call of the Night; Song of the Nightwalkers', 'ja': u'よふかしのうた'}}
+    orig_prefs = dict(Prefs)
+    try:
+      Prefs['MalTitleLanguage'] = 'English'
+      self.assertEqual(MyAnimeList.GetPreferredTitle(node), 'Call of the Night')
+      Prefs['MalTitleLanguage'] = 'Japanese'
+      self.assertEqual(MyAnimeList.GetPreferredTitle(node), u'よふかしのうた')
+    finally:
+      Prefs.clear()
+      Prefs.update(orig_prefs)
+
+  def test_mal_search_is_prioritized_first(self):
+    called = []
+    orig = (MyAnimeList.Search, AniDB.Search, TheTVDBv2.Search)
+    MyAnimeList.Search = lambda results, media, lang, manual, movie: called.append('MAL') or 95
+    AniDB.Search       = lambda results, media, lang, manual, movie: (called.append('AniDB') or 100, 1)
+    TheTVDBv2.Search   = lambda results, media, lang, manual, movie: called.append('TVDB') or 100
+    try:      search('Your Forma', [1])
+    finally:  MyAnimeList.Search, AniDB.Search, TheTVDBv2.Search = orig
+    self.assertEqual(called, ['MAL'])
 
 if __name__ == '__main__':
   unittest.main()
