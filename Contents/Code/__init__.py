@@ -23,7 +23,7 @@ import FanartTV          # Functions: GetMetadata                               
 import Plex              # Functions: GetMetadata                                                Variables: None
 import TVTunes           # Functions: GetMetadata                                                Variables: None
 import OMDb              # Functions: GetMetadata                                                Variables: None
-import MyAnimeList       # Functions: GetMetadata                                                Variables: None
+import MyAnimeList       # Functions: GetMetadata, Search                                        Variables: None
 import AniList           # Functions: GetMetadata                                                Variables: None
 import Local             # Functions: GetMetadata                                                Variables: None
 import anidb34           # Functions: AdjustMapping                                              Variables: None
@@ -104,7 +104,7 @@ def Search(results, media, lang, manual, movie):
   ### Check if a guid is specified "Show name [anidb-id]" ###
   Log.Info('--- force id ---'.ljust(157, '-'))
   if orig_title and orig_title.isdigit():  orig_title = "xxx [tvdb-{}]".format(orig_title)  #Support tvdbid as title, allow to support Xattr from FileBot with tvdbid filled in
-  match = re.search(r"(?P<show>.*?) ?[\[\{](?P<source>(anidb(|[2-9])|tvdb(|[2-9])|tmdb|tsdb|imdb))-(?P<guid>[^\[\]]*)[\]\}]", orig_title, re.IGNORECASE)
+  match = re.search(r"(?P<show>.*?) ?[\[\{](?P<source>(anidb(|[2-9])|tvdb(|[2-9])|tmdb|tsdb|imdb|mal))-(?P<guid>[^\[\]]*)[\]\}]", orig_title, re.IGNORECASE)
   if match is not None:
     guid=match.group('source') + '-' + match.group('guid')
     if guid.startswith('anidb') and not movie and max(map(int, media.seasons.keys()))>1:  Log.Info('[!] multiple seasons = tvdb numbering, BAKA!')
@@ -112,10 +112,13 @@ def Search(results, media, lang, manual, movie):
     Log.Info("Forced ID - source: {}, id: {}, title: '{}'".format(match.group('source'), match.group('guid'), match.group('show')))
   else:  #if media.year is not None:  orig_title = orig_title + " (" + str(media.year) + ")"  ### Year - if present (manual search or from scanner but not mine), include in title ###
     Log.Info('--- source searches ---'.ljust(157, '-'))
-    maxi, n = 0, 0
-    if movie or max(map(int, media.seasons.keys()))<=1:  maxi, n =         AniDB.Search(results, media, lang, manual, movie)
-    if maxi<50 and movie:                                maxi    =    TheMovieDb.Search(results, media, lang, manual, movie)
-    if maxi<80 and not movie or n>1:                     maxi    = max(TheTVDB.Search(results, media, lang, manual, movie), maxi)
+    maxi, n = MyAnimeList.Search(results, media, lang, manual, movie), 0
+    max_season = max(map(int, media.seasons.keys())) if media.seasons else 0
+    if maxi<80 and (movie or max_season<=1):
+      anidb_max, n = AniDB.Search(results, media, lang, manual, movie)
+      maxi = max(maxi, anidb_max)
+    if maxi<50 and movie:                     maxi = max(TheMovieDb.Search(results, media, lang, manual, movie), maxi)
+    if maxi<80 and not movie or n>1:          maxi = max(TheTVDB.Search(results, media, lang, manual, movie), maxi)
   Log.Info("".ljust(157, '='))
   Log.Info("end: {}".format(datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S,%f")))
   Log.Close()
@@ -132,30 +135,48 @@ def Update(metadata, media, lang, force, movie):
   Log.Info("id: {}, title: {}, lang: {}, force: {}, movie: {}".format(metadata.id, metadata.title, lang, force, movie))
   Log.Info("start: {}".format(datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S,%f")))
   
+  # When matched via MAL, resolve its AniDB ID so AnimeLists/TheTVDB/AniDB/TMDB can populate episode titles & metadata
+  effective_id     = metadata.id
+  effective_source = source
+  direct_mal_id    = ""
+  if source == 'mal':
+    direct_mal_id = metadata.id.split('-', 1)[1] if '-' in metadata.id else ''
+    resolved_anidb_id = MyAnimeList.ResolveAniDBId(direct_mal_id, AniDB.AniDBTitlesDB)
+    if resolved_anidb_id:
+      effective_id     = 'anidb-' + resolved_anidb_id
+      effective_source = 'anidb'
+      Log.Info("Resolved MAL id 'mal-{}' -> '{}' for episode/mapping lookup".format(direct_mal_id, effective_id))
+
   # Major meta source hard required orders (ignoring id info):
   #   mappingList:                  AnimeLists->TheTVDBv4/tvdb4/AniDB->AdjustMapping
   #   mappingList['season_map']:    AnimeLists->TheTVDBv4->AdjustMapping
   #   mappingList['relations_map']: AniDB->AdjustMapping
   #   mappingList['absolute_map']:  tvdb4->TheTVDBv4->AniDB
-  dict_AnimeLists, AniDBid, TVDBid, TMDbid, IMDbid, mappingList =  AnimeLists.GetMetadata(media, movie, error_log, metadata.id)
-  dict_tvdb4                                                    =       tvdb4.GetMetadata(media, movie,                  source,          TVDBid,                 mappingList)
-  dict_TheTVDB,                             IMDbid              =     TheTVDB.GetMetadata(media, movie, error_log, lang, source, AniDBid, TVDBid, IMDbid,         mappingList)
-  if AnimeLists.DetectAnidb3(media, source, mappingList, dict_TheTVDB):  # Reload to keep the TVDB specials that anidb3 moved
-    dict_TheTVDB,                           IMDbid              =     TheTVDB.GetMetadata(media, movie, error_log, lang, source, AniDBid, TVDBid, IMDbid,         mappingList)
-  dict_AniDB, ANNid, MALids                                     =       AniDB.GetMetadata(media, movie, error_log,       source, AniDBid, TVDBid, AnimeLists.AniDBMovieSets, mappingList)
-  dict_TheMovieDb,          TSDbid, TMDbid, IMDbid              =  TheMovieDb.GetMetadata(media, movie,                  source, AniDBid, TVDBid, TMDbid, IMDbid, mappingList)
+  dict_AnimeLists, AniDBid, TVDBid, TMDbid, IMDbid, mappingList =  AnimeLists.GetMetadata(media, movie, error_log, effective_id)
+  dict_tvdb4                                                    =       tvdb4.GetMetadata(media, movie,                  effective_source, TVDBid,                 mappingList)
+  dict_TheTVDB,                             IMDbid              =     TheTVDB.GetMetadata(media, movie, error_log, lang, effective_source, AniDBid, TVDBid, IMDbid,         mappingList)
+  if AnimeLists.DetectAnidb3(media, effective_source, mappingList, dict_TheTVDB):  # Reload to keep the TVDB specials that anidb3 moved
+    dict_TheTVDB,                           IMDbid              =     TheTVDB.GetMetadata(media, movie, error_log, lang, effective_source, AniDBid, TVDBid, IMDbid,         mappingList)
+  dict_AniDB, ANNid, MALids                                     =       AniDB.GetMetadata(media, movie, error_log,       effective_source, AniDBid, TVDBid, AnimeLists.AniDBMovieSets, mappingList)
+  dict_TheMovieDb,          TSDbid, TMDbid, IMDbid              =  TheMovieDb.GetMetadata(media, movie,                  effective_source, AniDBid, TVDBid, TMDbid, IMDbid, mappingList)
   dict_FanartTV                                                 =    FanartTV.GetMetadata(       movie,                                   TVDBid, TMDbid, IMDbid)
   dict_Plex                                                     =        Plex.GetMetadata(metadata, error_log, TVDBid, Dict(dict_TheTVDB, 'title'))
   dict_TVTunes                                                  =     TVTunes.GetMetadata(metadata, Dict(dict_TheTVDB, 'title'), Dict(mappingList, AniDBid, 'name'))  #Sources[m:eval('dict_'+m)]
   dict_OMDb                                                     =        OMDb.GetMetadata(movie, IMDbid)  #TVDBid=='hentai'
+  if source == 'mal' and direct_mal_id.isdigit():
+    target_season = '1'
+    if not movie and media.seasons:
+      non_zero = [s for s in sorted(media.seasons.keys(), key=common.natural_sort_key) if s != '0']
+      if non_zero:  target_season = non_zero[0]
+    MALids = {'seasons': {target_season: [direct_mal_id]}}
   dict_MyAnimeList, MainMALid                                   = MyAnimeList.GetMetadata(MALids, "movie" if movie else "tv", dict_AniDB)
   dict_AniList                                                  =     AniList.GetMetadata(AniDBid, MainMALid)
   dict_Local                                                    =       Local.GetMetadata(media, movie)
-  if anidb34.AdjustMapping(source, mappingList, dict_AniDB, dict_TheTVDB, dict_FanartTV):
-    dict_AniDB, ANNid, MALids                                   =       AniDB.GetMetadata(media, movie, error_log,       source, AniDBid, TVDBid, AnimeLists.AniDBMovieSets, mappingList)
+  if anidb34.AdjustMapping(effective_source, mappingList, dict_AniDB, dict_TheTVDB, dict_FanartTV):
+    dict_AniDB, ANNid, MALids                                   =       AniDB.GetMetadata(media, movie, error_log,       effective_source, AniDBid, TVDBid, AnimeLists.AniDBMovieSets, mappingList)
   Log.Info('=== Update() ==='.ljust(157, '='))
   Log.Info("AniDBid: '{}', TVDBid: '{}', TMDbid: '{}', IMDbid: '{}', ANNid:'{}', MALid: '{}'".format(AniDBid, TVDBid, TMDbid, IMDbid, ANNid, MainMALid))
-  common.write_logs(media, movie, error_log, source, AniDBid, TVDBid)
+  common.write_logs(media, movie, error_log, effective_source, AniDBid, TVDBid)
   common.UpdateMeta(metadata, media, movie, {'AnimeLists': dict_AnimeLists, 'AniDB':       dict_AniDB,       'TheTVDB': dict_TheTVDB, 'TheMovieDb': dict_TheMovieDb, 
                                              'FanartTV':   dict_FanartTV,   'tvdb4':       dict_tvdb4,       'Plex':    dict_Plex,    'TVTunes':    dict_TVTunes, 
                                              'OMDb':       dict_OMDb,       'Local':       dict_Local,       'AniList': dict_AniList, 'MyAnimeList': dict_MyAnimeList}, mappingList)
